@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Serre Intelligente – Dashboard temps réel</title>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<style>
+:root{--bg:#f3f6f4;--card:#fff;--txt:#17301f;--mut:#6b7d70;--ok:#2e9e5b;--warn:#e8a317;--bad:#d9453b;--track:#e3eae5;--line:#dbe4de}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1a13;--card:#17251c;--txt:#e6f1e9;--mut:#93a89a;--track:#25382b;--line:#2a3d30}}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--txt)}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 24px;flex-wrap:wrap;gap:8px}
+h1{font-size:1.3rem;margin:0}.sub{color:var(--mut);font-size:.85rem}
+#conn{display:flex;align-items:center;gap:8px;font-size:.9rem;padding:6px 12px;border-radius:99px;background:var(--card);border:1px solid var(--line)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--bad)}.dot.on{background:var(--ok);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
+#banner{display:none;margin:0 24px;padding:12px 16px;border-radius:10px;background:var(--bad);color:#fff;font-weight:600}
+main{padding:16px 24px 32px;display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));max-width:1200px;margin:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;cursor:pointer;transition:transform .2s,box-shadow .2s;text-align:center}
+.card:hover{transform:translateY(-3px);box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.card h3{margin:0 0 8px;font-size:.9rem;color:var(--mut);font-weight:600}
+.gauge{width:130px;height:130px;margin:auto;position:relative}
+.gauge svg{transform:rotate(-90deg)}.gauge circle{fill:none;stroke-width:12;stroke-linecap:round}
+.gauge .t{stroke:var(--track)}.gauge .v{stroke:var(--ok);transition:stroke-dashoffset .8s,stroke .4s}
+.gauge .n{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:1.5rem;font-weight:700}
+.big{font-size:2rem;font-weight:700;margin:14px 0 4px}.pill{display:inline-block;padding:3px 12px;border-radius:99px;color:#fff;font-size:.8rem;font-weight:600;background:var(--ok)}
+.pill.warn{background:var(--warn)}.pill.bad{background:var(--bad)}.pill.off{background:var(--mut)}
+.wide{grid-column:1/-1;cursor:default}.wide:hover{transform:none;box-shadow:none}
+.chartbox{height:300px}
+#modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);align-items:center;justify-content:center;padding:16px;z-index:10}
+#modal .box{background:var(--card);border-radius:14px;padding:20px;width:min(640px,100%)}
+#modal button{float:right;border:0;background:var(--track);color:var(--txt);border-radius:8px;padding:6px 12px;cursor:pointer}
+.stats{display:flex;justify-content:space-around;margin:8px 0;font-size:.9rem;color:var(--mut)}.stats b{display:block;color:var(--txt);font-size:1.1rem}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>🌿 Serre Intelligente</h1><div class="sub" id="meta">En attente de données…</div></div>
+  <div id="conn"><span class="dot" id="dot"></span><span id="connTxt">Hors ligne</span></div>
+</header>
+<div id="banner"></div>
+<main>
+  <div class="card" data-k="temperature_c"><h3>🌡️ Température</h3><div class="gauge" id="g_temperature_c"></div></div>
+  <div class="card" data-k="humidity_pct"><h3>💧 Humidité de l'air</h3><div class="gauge" id="g_humidity_pct"></div></div>
+  <div class="card" data-k="soil_moisture_pct"><h3>🌱 Humidité du sol</h3><div class="gauge" id="g_soil_moisture_pct"></div></div>
+  <div class="card" data-k="light_pct"><h3>☀️ Luminosité</h3><div class="gauge" id="g_light_pct"></div></div>
+  <div class="card"><h3>🚰 Irrigation</h3><div class="big" id="pump">–</div><span class="pill off" id="pumpPill">–</span></div>
+  <div class="card"><h3>🚪 Porte</h3><div class="big" id="doorTxt">–</div><span class="pill off" id="doorPill">–</span></div>
+  <div class="card"><h3>📡 Statut système</h3><div class="big" id="status">–</div><span class="pill off" id="alerts">–</span></div>
+  <div class="card wide"><h3>Historique (40 dernières mesures)</h3><div class="chartbox"><canvas id="chart"></canvas></div></div>
+</main>
+<div id="modal"><div class="box"><button onclick="closeModal()">Fermer</button><h2 id="mTitle"></h2>
+  <div class="stats" id="mStats"></div><div style="height:240px"><canvas id="mChart"></canvas></div></div></div>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyAGzi2mMs57rRbS--nxX74SNGNZwMh3j_E",
+  authDomain: "rayen-boulsema.firebaseapp.com",
+  databaseURL: "https://rayen-boulsema-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "rayen-boulsema",
+  storageBucket: "rayen-boulsema.firebasestorage.app",
+  messagingSenderId: "500919443434",
+  appId: "1:500919443434:web:ba1e1dcae870a8e8f05c93",
+  measurementId: "G-W4VK054CYC"
+};
+
+
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+const M = {
+  temperature_c:{label:"Température",unit:"°C",min:0,max:50,lo:10,hi:35,color:"#e4572e"},
+  humidity_pct:{label:"Humidité air",unit:"%",min:0,max:100,lo:30,hi:85,color:"#2e86de"},
+  soil_moisture_pct:{label:"Humidité sol",unit:"%",min:0,max:100,lo:30,hi:100,color:"#8d6e3f"},
+  light_pct:{label:"Luminosité",unit:"%",min:0,max:100,lo:0,hi:100,color:"#e8a317"}
+};
+const C = 2*Math.PI*52;
+const hist = {}; Object.keys(M).forEach(k=>hist[k]=[]); let labels=[], lastTs=0, lastSeen=0;
+
+Object.keys(M).forEach(k=>{
+  document.getElementById("g_"+k).innerHTML =
+   `<svg width="130" height="130" viewBox="0 0 130 130"><circle class="t" cx="65" cy="65" r="52"/>
+    <circle class="v" id="v_${k}" cx="65" cy="65" r="52" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg><div class="n" id="n_${k}">–</div>`;
+});
+function level(k,v){const m=M[k];return (v<m.lo||v>m.hi)?"bad":((v<m.lo+(m.hi-m.lo)*.1||v>m.hi-(m.hi-m.lo)*.1)&&k!=="light_pct"?"warn":"ok");}
+function setGauge(k,v){
+  const m=M[k], pct=Math.max(0,Math.min(1,(v-m.min)/(m.max-m.min)));
+  const el=document.getElementById("v_"+k);
+  el.style.strokeDashoffset = C*(1-pct);
+  el.style.stroke = {ok:"var(--ok)",warn:"var(--warn)",bad:"var(--bad)"}[level(k,v)];
+  document.getElementById("n_"+k).textContent = v.toFixed(1)+m.unit;
+}
+function pill(id,text,cls){const e=document.getElementById(id);e.textContent=text;e.className="pill "+cls;}
+
+
+const chart = new Chart(document.getElementById("chart"),{type:"line",
+  data:{labels:[],datasets:Object.keys(M).map(k=>({label:M[k].label+" ("+M[k].unit+")",data:[],borderColor:M[k].color,backgroundColor:M[k].color,tension:.35,pointRadius:0,borderWidth:2}))},
+  options:{responsive:true,maintainAspectRatio:false,animation:{duration:400},interaction:{mode:"index",intersect:false},scales:{x:{ticks:{maxTicksLimit:8}}}}});
+const keys=Object.keys(M);
+
+function pushPoint(d){
+  if(!d||!d.sensors||d.timestamp===lastTs) return; lastTs=d.timestamp;
+  const lab=new Date(d.timestamp*1000).toLocaleTimeString();
+  labels.push(lab); if(labels.length>40) labels.shift();
+  keys.forEach((k,i)=>{hist[k].push(d.sensors[k]); if(hist[k].length>40) hist[k].shift();});
+  chart.data.labels=labels.slice(); keys.forEach((k,i)=>chart.data.datasets[i].data=hist[k].slice()); chart.update();
+}
+
+
+db.ref("greenhouse/history").limitToLast(40).get().then(s=>{
+  const v=s.val(); if(v) Object.values(v).sort((a,b)=>a.timestamp-b.timestamp).forEach(pushPoint);
+}).catch(e=>console.error("Historique:",e));
+
+
+db.ref("greenhouse/live").on("value",snap=>{
+  const d=snap.val(); if(!d) return;
+  lastSeen=Date.now();
+  document.getElementById("meta").textContent=d.device_id+" · "+new Date(d.timestamp*1000).toLocaleString();
+  if(d.sensors) keys.forEach(k=>setGauge(k,d.sensors[k]));
+  const pumpOn=d.actuators&&d.actuators.pump;
+  document.getElementById("pump").textContent=pumpOn?"EN MARCHE":"ARRÊT";
+  pill("pumpPill",pumpOn?"ON":"OFF",pumpOn?"ok":"off");
+  document.getElementById("doorTxt").textContent=d.door_open?"OUVERTE":"FERMÉE";
+  pill("doorPill",d.door_open?"Ouverte":"Fermée",d.door_open?"warn":"ok");
+  document.getElementById("status").textContent=d.status;
+  const al=d.alerts||[]; pill("alerts",al.length?al.join(" · "):"Aucune alerte",d.status==="ERREUR"?"bad":(al.length?"bad":"ok"));
+  const b=document.getElementById("banner");
+  if(d.status!=="OK"){b.style.display="block";b.textContent=d.status==="ERREUR"?"⚠️ Erreur de lecture capteur (DHT22 déconnecté ?)":"🚨 Alerte : "+al.join(", ");}
+  else b.style.display="none";
+  pushPoint(d);
+});
+
+
+function refreshConn(){
+  const fresh=Date.now()-lastSeen<10000&&lastSeen>0;
+  document.getElementById("dot").className="dot"+(fresh?" on":"");
+  document.getElementById("connTxt").textContent=fresh?"En ligne":"Hors ligne";
+}
+setInterval(refreshConn,1000);
+
+
+let mChart=null;
+document.querySelectorAll(".card[data-k]").forEach(c=>c.addEventListener("click",()=>{
+  const k=c.dataset.k,m=M[k],a=hist[k]; if(!a.length) return;
+  document.getElementById("mTitle").textContent=m.label;
+  document.getElementById("mStats").innerHTML=["Min:"+Math.min(...a),"Moy:"+(a.reduce((x,y)=>x+y,0)/a.length),"Max:"+Math.max(...a)]
+    .map(s=>{const[p,v]=s.split(":");return `<div>${p}<b>${(+v).toFixed(1)} ${m.unit}</b></div>`}).join("");
+  document.getElementById("modal").style.display="flex";
+  if(mChart) mChart.destroy();
+  mChart=new Chart(document.getElementById("mChart"),{type:"line",data:{labels:labels.slice(),datasets:[{label:m.label,data:a.slice(),borderColor:m.color,backgroundColor:m.color+"33",fill:true,tension:.35,pointRadius:2}]},options:{responsive:true,maintainAspectRatio:false}});
+}));
+function closeModal(){document.getElementById("modal").style.display="none";}
+document.getElementById("modal").addEventListener("click",e=>{if(e.target.id==="modal")closeModal();});
+</script>
+</body>
+</html>
